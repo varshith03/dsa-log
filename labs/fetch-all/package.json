@@ -1,0 +1,13 @@
+{
+  "dependencies": {
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "tsx": "^4.23.15"
+  },
+  "scripts": {
+    "server": "tsx src/server.ts",
+    "test": "tsx src/index.ts"
+  }
+}
