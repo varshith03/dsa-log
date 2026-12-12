@@ -1,4 +1,4 @@
-var isValidSudoku = function(board) {
+var isValidSudoku = function(board: string[][]): boolean {
     for (let i = 0; i < 9; i++) {
         for (let j = 0; j < 9; j++) {
             if (board[i][j] === '.') continue;
@@ -11,7 +11,7 @@ var isValidSudoku = function(board) {
     return true;
 };
 
-function f1(board, i, j) {
+function f1(board: string[][], i: number, j: number): boolean {
     for (let k = j + 1; k < 9; k++) {
         if (board[i][k] === board[i][j]) {
             return true;
@@ -20,7 +20,7 @@ function f1(board, i, j) {
     return false;
 }
 
-function f2(board, i, j) {
+function f2(board: string[][], i: number, j: number): boolean {
     for (let k = i + 1; k < 9; k++) {
         if (board[k][j] === board[i][j]) {
             return true;
@@ -29,7 +29,7 @@ function f2(board, i, j) {
     return false;
 }
 
-function f3(board, i, j) {
+function f3(board: string[][], i: number, j: number): boolean {
     let startI = Math.floor(i / 3) * 3;
     let startJ = Math.floor(j / 3) * 3;
 

@@ -1,6 +1,6 @@
-function productExceptSelf(nums) {
+function productExceptSelf(nums: number[]): number[] {
   const n = nums.length;
-  const ans = new Array(n);
+  const ans: number[] = new Array(n);
 
   // Pass 1: prefix product (product of all elements before i)
   ans[0] = 1;
