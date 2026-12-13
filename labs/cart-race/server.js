@@ -4,27 +4,21 @@ import { pool } from './db.js';
 const app = express();
 app.use(express.json());
 
-// PHASE 1 — BROKEN: read, decide in app code, then write.
-// Two requests can both SELECT "no row" and both INSERT (duplicate rows),
-// or both read qty=N and both UPDATE to N+1 (lost update).
+// PHASE 2 — FIXED: one atomic statement. The UNIQUE (cart_id, product_id)
+// constraint makes concurrent inserts collide, ON CONFLICT turns the loser into
+// an UPDATE, and "quantity + EXCLUDED.quantity" adds to the current row value
+// (row-locked) instead of a value the app read earlier.
 app.post('/cart/add', async (req, res) => {
   const { cartId, productId, qty = 1 } = req.body;
   const { rows } = await pool.query(
-    'SELECT id, quantity FROM cart_items WHERE cart_id = $1 AND product_id = $2',
-    [cartId, productId],
+    `INSERT INTO cart_items (cart_id, product_id, quantity)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (cart_id, product_id)
+     DO UPDATE SET quantity = cart_items.quantity + EXCLUDED.quantity
+     RETURNING id, quantity`,
+    [cartId, productId, qty],
   );
-  if (rows.length === 0) {
-    await pool.query(
-      'INSERT INTO cart_items (cart_id, product_id, quantity) VALUES ($1, $2, $3)',
-      [cartId, productId, qty],
-    );
-  } else {
-    await pool.query('UPDATE cart_items SET quantity = $1 WHERE id = $2', [
-      rows[0].quantity + qty,
-      rows[0].id,
-    ]);
-  }
-  res.json({ ok: true });
+  res.json(rows[0]);
 });
 
 app.get('/cart/:cartId', async (req, res) => {
