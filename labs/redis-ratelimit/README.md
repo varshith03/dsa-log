@@ -1,25 +1,28 @@
 # redis-ratelimit: fixed window, 5 req / 10 s per IP
 
-Counter per IP in Redis (`rl:<ip>`). `INCR` counts the request and a Lua script sets a 10 s expiry (`PEXPIRE`), in one atomic step. Requests over 5 get `429`.
+Phase 1. Each IP gets a Redis counter (`rl:<ip>`). A Lua script runs `INCR` and sets a 10 s expiry (`PEXPIRE`) in one atomic step. Request 6 onward gets `429`.
 
-## Proof: 200s, 429s, then 200 after the window
+## Proof: 200s, then 429s
+
 ```
-200 200 200 200 200 429 429     (7 fast requests)
+200 200 200 200 200 429 429     (7 requests in a row)
 TTL rl:::ffff:127.0.0.1 -> 5    (window resets in 5 s)
-TTL -> -2                       (key gone, window reset)
-200                             (next request allowed)
 ```
 
 ## Crash case: INCR without EXPIRE
-A crash between `INCR` and `EXPIRE` leaves a counter with no expiry. Simulated with `redis-cli`:
+
+Two separate commands can leave a counter with no expiry if the process dies between them. That IP would be blocked forever. Simulated with `redis-cli`:
+
 ```
 DEL rl:::ffff:127.0.0.1
-INCR x6  -> 6
-TTL      -> -1   (no expiry: the IP stays blocked)
+INCR x6        -> counter 6
+TTL            -> -1   (no expiry)
 ```
-The `-1` stayed the same after waiting, so the IP would be blocked forever.
 
-**Fix:** the Lua script runs `INCR` and checks `PTTL`. If a key has no expiry (`-1`), it sets one with `PEXPIRE`. Each request now repairs a stuck key. In the log, a request on the stuck key left a 10 s TTL (`PTTL` ≈ 9900 ms), and the IP was unblocked after the window.
+## Fix
 
-## Known gap (next phase)
-Fixed windows allow bursts at the boundary: 5 requests at 9.9 s and 5 more at 10.1 s all pass. Phase 2 replaces this with a sliding window or token bucket.
+The Lua script sets the expiry in the same atomic step as `INCR`. It also checks `PTTL` and sets an expiry on any key that has none, which repairs keys left by older code.
+
+## Known gap (phase 2)
+
+A fixed window allows bursts across its boundary: 5 requests at 8.5 s and 5 more at 10.2 s all pass, 10 requests in about 1.7 s.
