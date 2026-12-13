@@ -10,28 +10,52 @@ redis.on("error", (err) => {
   console.error("Redis error:", err);
 });
 
-// INCR and the expiry run as one atomic script, so a crash cannot leave a counter
-// without a TTL. The PTTL check also repairs keys left without a TTL by older code.
-const HIT_SCRIPT = `
-local n = redis.call('INCR', KEYS[1])
-if redis.call('PTTL', KEYS[1]) == -1 then
-  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+// Sliding window log. Each allowed request is stored as a member of a sorted set,
+// scored by its timestamp. Everything runs in one atomic Lua script:
+//   1. drop entries older than the window
+//   2. if fewer than LIMIT remain, add this request and allow it
+//   3. otherwise deny, and return when the oldest entry leaves the window
+// Returns {1, 0} when allowed, or {0, oldestScoreMs} when denied.
+const SLIDING_SCRIPT = `
+local now = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, now - windowMs)
+
+local count = redis.call('ZCARD', KEYS[1])
+if count < limit then
+  redis.call('ZADD', KEYS[1], now, member)
+  redis.call('PEXPIRE', KEYS[1], windowMs)
+  return {1, 0}
 end
-return n
+
+local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+return {0, oldest[2]}
 `;
 
 const app = express();
 
 app.use(async (req, res, next) => {
   const key = `rl:${req.ip}`;
+  const now = Date.now();
+  // Unique member per request, so two requests in the same millisecond both count.
+  const member = `${now}-${Math.random().toString(36).slice(2)}`;
   try {
-    const count = Number(await redis.eval(HIT_SCRIPT, 1, key, WINDOW_MS));
-    res.setHeader("X-RateLimit-Limit", LIMIT);
-    res.setHeader("X-RateLimit-Remaining", Math.max(0, LIMIT - count));
+    const [allowed, oldestScore] = (await redis.eval(
+      SLIDING_SCRIPT,
+      1,
+      key,
+      now,
+      WINDOW_MS,
+      LIMIT,
+      member
+    )) as [number, string];
 
-    if (count > LIMIT) {
-      const ttlMs = await redis.pttl(key);
-      res.setHeader("Retry-After", Math.ceil(ttlMs / 1000));
+    if (allowed === 0) {
+      const retryMs = Number(oldestScore) + WINDOW_MS - now;
+      res.setHeader("Retry-After", Math.max(1, Math.ceil(retryMs / 1000)));
       res.status(429).json({ error: "Too many requests" });
       return;
     }
@@ -46,5 +70,5 @@ app.get("/", (req, res) => {
 });
 
 app.listen(3001, () => {
-  console.log(`Rate limiter: ${LIMIT} req / ${WINDOW_MS / 1000}s per IP on http://localhost:3001`);
+  console.log(`Rate limiter (sliding window): ${LIMIT} req / ${WINDOW_MS / 1000}s per IP on http://localhost:3001`);
 });
