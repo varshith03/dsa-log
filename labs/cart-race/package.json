@@ -1,0 +1,14 @@
+{
+  "name": "cart-race",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db": "docker compose up -d",
+    "start": "node server.js",
+    "race": "node race.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "pg": "^8.13.0"
+  }
+}
