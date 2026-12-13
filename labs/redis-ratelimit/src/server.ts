@@ -1,8 +1,11 @@
 import express from "express";
 import Redis from "ioredis";
 
-const LIMIT = 5;
-const WINDOW_MS = 10_000;
+// Token bucket: holds up to CAPACITY tokens. Each request takes one token.
+// Tokens refill at one per REFILL_MS. A full bucket allows a burst of CAPACITY,
+// then the sustained rate is CAPACITY tokens per (CAPACITY * REFILL_MS).
+const CAPACITY = 5;
+const REFILL_MS = 2_000; // 1 token every 2 s = 5 per 10 s sustained
 
 const redis = new Redis(process.env.REDIS_URL ?? "redis://localhost:6379");
 
@@ -10,51 +13,53 @@ redis.on("error", (err) => {
   console.error("Redis error:", err);
 });
 
-// Sliding window log. Each allowed request is stored as a member of a sorted set,
-// scored by its timestamp. Everything runs in one atomic Lua script:
-//   1. drop entries older than the window
-//   2. if fewer than LIMIT remain, add this request and allow it
-//   3. otherwise deny, and return when the oldest entry leaves the window
-// Returns {1, 0} when allowed, or {0, oldestScoreMs} when denied.
-const SLIDING_SCRIPT = `
-local now = tonumber(ARGV[1])
-local windowMs = tonumber(ARGV[2])
-local limit = tonumber(ARGV[3])
-local member = ARGV[4]
+// State per IP is a hash: tokens (float) and ts (last update, ms).
+// The whole read-refill-take-write happens in one atomic Lua script.
+// Returns {1, 0} when allowed, or {0, msUntilNextToken} when denied.
+const BUCKET_SCRIPT = `
+local capacity = tonumber(ARGV[1])
+local refillMs = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
 
-redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, now - windowMs)
+local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+local tokens = tonumber(data[1]) or capacity
+local ts = tonumber(data[2]) or now
 
-local count = redis.call('ZCARD', KEYS[1])
-if count < limit then
-  redis.call('ZADD', KEYS[1], now, member)
-  redis.call('PEXPIRE', KEYS[1], windowMs)
-  return {1, 0}
+-- refill for the time elapsed since the last update, capped at capacity
+tokens = math.min(capacity, tokens + (now - ts) / refillMs)
+
+local allowed = 0
+if tokens >= 1 then
+  tokens = tokens - 1
+  allowed = 1
 end
 
-local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-return {0, oldest[2]}
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+-- after a full refill the key is no longer needed, so let it expire
+redis.call('PEXPIRE', KEYS[1], math.ceil(capacity * refillMs))
+
+local retryMs = 0
+if allowed == 0 then
+  retryMs = math.ceil((1 - tokens) * refillMs)
+end
+return {allowed, retryMs}
 `;
 
 const app = express();
 
 app.use(async (req, res, next) => {
   const key = `rl:${req.ip}`;
-  const now = Date.now();
-  // Unique member per request, so two requests in the same millisecond both count.
-  const member = `${now}-${Math.random().toString(36).slice(2)}`;
   try {
-    const [allowed, oldestScore] = (await redis.eval(
-      SLIDING_SCRIPT,
+    const [allowed, retryMs] = (await redis.eval(
+      BUCKET_SCRIPT,
       1,
       key,
-      now,
-      WINDOW_MS,
-      LIMIT,
-      member
-    )) as [number, string];
+      CAPACITY,
+      REFILL_MS,
+      Date.now()
+    )) as [number, number];
 
     if (allowed === 0) {
-      const retryMs = Number(oldestScore) + WINDOW_MS - now;
       res.setHeader("Retry-After", Math.max(1, Math.ceil(retryMs / 1000)));
       res.status(429).json({ error: "Too many requests" });
       return;
@@ -70,5 +75,5 @@ app.get("/", (req, res) => {
 });
 
 app.listen(3001, () => {
-  console.log(`Rate limiter (sliding window): ${LIMIT} req / ${WINDOW_MS / 1000}s per IP on http://localhost:3001`);
+  console.log(`Rate limiter (token bucket): capacity ${CAPACITY}, 1 token per ${REFILL_MS / 1000}s on http://localhost:3001`);
 });
