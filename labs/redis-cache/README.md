@@ -19,3 +19,18 @@ Cache: HIT | Latency: 2.99ms
 Cache: HIT | Latency: 1.72ms
 Cache: MISS | Latency: 504.72ms
 ```
+
+## Stampede: 50 parallel requests on a cold key
+
+`src/stampede.ts` serves two routes on port 3010 with Redis in Docker (`localhost:6379`). `src/stampede-test.ts` clears the key, fires 50 requests at once, and counts how many reach the database.
+
+| Route | DB hits | Responses | Slowest request |
+|---|---|---|---|
+| `/naive` (no lock) | **50** | 50 × `db` | 528 ms |
+| `/locked` (`SET NX PX` lock) | **1** | 1 × `db`, 49 × `cache` | 553 ms |
+
+Without a lock, all 50 requests miss the cold key before any of them fills it, so all 50 hit the database. With `SET lock:user:1 <token> NX PX 2000`, only one request gets the lock and rebuilds the cache. The other 49 poll every 50 ms and read the cache once it's filled.
+
+Trade-off: the waiting requests take about 550 ms instead of about 1 ms, and the lock expires after 2 s, so a database call longer than that could start a second rebuild.
+
+Each route was run once.
