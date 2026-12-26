@@ -8,6 +8,23 @@ The gateway logs the user in, then signs `userId.timestamp` with HMAC-SHA256. Th
 | user id changed after signing, or wrong secret | 401 `bad_signature` |
 | validly signed, older than 60 s | 401 `stale_timestamp` |
 
+## Code
+
+```
+client --token--> gateway (4000) --user id + time + signature--> API (4001)
+```
+
+| File | Important part | Job |
+|---|---|---|
+| `src/identity.ts` | `signIdentity` | creates the three headers: user id, time, signature |
+| `src/identity.ts` | `verifyIdentity` | checks the headers and returns the user or a rejection reason |
+| `src/api.ts` | `app.use` | runs that check on every request, replies 401 if it fails |
+| `src/gateway.ts` | `/me` | checks the login token, then sends freshly signed headers; nothing from the client is forwarded |
+| `src/server.ts` | startup | makes a random secret (unless `IDENTITY_SECRET` is set) and starts both servers |
+| `test/identity.test.ts` | 7 tests | 5 attacks on the API, 2 requests through the gateway |
+
+`verifyIdentity` checks in this order: all headers present (`missing_identity`), right format (`malformed_identity`), signature matches (`bad_signature`), time within 60 s (`stale_timestamp`).
+
 ## Run
 
 ```bash
