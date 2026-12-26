@@ -22,6 +22,34 @@ Stop and delete the database:
 docker compose down -v
 ```
 
+## Code
+
+The query (`sql/02-query.sql`):
+
+```sql
+EXPLAIN ANALYZE
+SELECT tracking_id, status, created_at
+FROM bookings
+WHERE customer_id = 42
+  AND family_member_id = 1
+ORDER BY created_at DESC
+LIMIT 10;
+```
+
+The index (`sql/03-add-index.sql`):
+
+```sql
+CREATE INDEX idx_bookings_customer_member_created
+  ON bookings (customer_id, family_member_id, created_at);
+```
+
+`CREATE INDEX` builds a sorted tree whose top page holds signposts, so MySQL jumps straight to the leaf page for `(42, 1)`, reads the 10 newest entries and fetches those rows from the table by their `id`.
+
+## Definitions
+
+- **Optimizer:** the part of the MySQL server that compares the possible plans for a query and picks the one with the lowest cost.
+- **Cost:** the optimizer's estimate of the work a plan needs, based mainly on pages to read and rows to check. It is a score for comparing plans, not milliseconds, and is worked out before the query runs.
+
 ## Results
 
 | | Actual time | Rows read | Plan |
@@ -45,6 +73,33 @@ Times are `EXPLAIN ANALYZE` actual time on a warm buffer pool, one local run eac
 ### Plan with the index
 
 ```
+-> Limit: 10 row(s)  (cost=4.2 rows=10) (actual time=0.0235..0.0251 rows=10 loops=1)
+    -> Index lookup on bookings using idx_bookings_customer_member_created (customer_id=42, family_member_id=1) (reverse)  (cost=4.2 rows=12) (actual time=0.0232..0.0244 rows=10 loops=1)
+```
+
+### Full run log
+
+Output of `./run.sh`:
+
+```
+== seed ==
+Table	Op	Msg_type	Msg_text
+lab.bookings	analyze	status	OK
+total_rows	customers
+200000	5000
+
+== BEFORE: no index ==
+-> Limit: 10 row(s)  (cost=20112 rows=10) (actual time=25.9..25.9 rows=10 loops=1)
+    -> Sort: bookings.created_at DESC, limit input to 10 row(s) per chunk  (cost=20112 rows=198961) (actual time=25.9..25.9 rows=10 loops=1)
+        -> Filter: ((bookings.family_member_id = 1) and (bookings.customer_id = 42))  (cost=20112 rows=198961) (actual time=6.36..25.9 rows=12 loops=1)
+            -> Table scan on bookings  (cost=20112 rows=198961) (actual time=0.0407..20 rows=200000 loops=1)
+
+
+== adding composite index ==
+Table	Op	Msg_type	Msg_text
+lab.bookings	analyze	status	OK
+
+== AFTER: (customer_id, family_member_id, created_at) ==
 -> Limit: 10 row(s)  (cost=4.2 rows=10) (actual time=0.0235..0.0251 rows=10 loops=1)
     -> Index lookup on bookings using idx_bookings_customer_member_created (customer_id=42, family_member_id=1) (reverse)  (cost=4.2 rows=12) (actual time=0.0232..0.0244 rows=10 loops=1)
 ```
